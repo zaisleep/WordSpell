@@ -27,7 +27,7 @@
 
 1. 启动后后台静默检查（设置里可关闭「自动检查更新」），也可以在 设置 → 数据管理 → 检查更新 手动检查
 2. 读取 `https://api.github.com/repos/zaisleep/WordSpell/releases/latest` 的 `tag_name` 与 `.exe` 资产
-3. 下载新版本 → 校验 SHA-256（Release 资产带 digest 时）→ 写替换批处理 → 退出 → 替换旧 exe → 重启并清理 `.old`
+3. 点「立即更新」后全自动：下载（底部实时显示进度）→ 校验 SHA-256（Release 资产带 digest 时）→ 写替换批处理 → 自动退出 → 替换旧 exe → 自动重启并清理 `.old`，无需二次确认
 
 ### 发布新版本
 

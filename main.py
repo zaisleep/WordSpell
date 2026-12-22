@@ -823,11 +823,12 @@ _audio_err_last = 0.0
 
 
 def show_toast(widget, text: str, ms: int = 2600):
-    """窗口底部浮一条轻提示，到点自动消失（不打断操作的小反馈）"""
+    """窗口底部浮一条轻提示，到点自动消失（不打断操作的小反馈）；ms<=0 表示常驻，返回标签以便更新文字"""
+    lb = None
     try:
         win = widget.window() if widget is not None else None
         if win is None:
-            return
+            return None
         dark = bool(getattr(win, "_dark", False))
         bg = "rgba(30,32,52,235)" if dark else "rgba(38,44,62,228)"
         fg = "#f2f4fb" if dark else "#ffffff"
@@ -844,9 +845,29 @@ def show_toast(widget, text: str, ms: int = 2600):
         lb.move(x, y)
         lb.show()
         lb.raise_()
-        QTimer.singleShot(int(ms), lb.deleteLater)
+        if ms and ms > 0:
+            QTimer.singleShot(int(ms), lb.deleteLater)
     except Exception as _e:
         log.debug("show_toast 失败：%s", _e)
+        return None
+    return lb
+
+
+def update_toast(lb, text: str):
+    """更新一条常驻 toast 的文字并重新居中"""
+    try:
+        if lb is None:
+            return
+        lb.setText(text)
+        lb.adjustSize()
+        win = lb.parentWidget()
+        if win is not None:
+            x = max(12, (win.width() - lb.width()) // 2)
+            y = max(12, win.height() - lb.height() - 100)
+            lb.move(x, y)
+            lb.raise_()
+    except Exception as _e:
+        log.debug("update_toast 失败：%s", _e)
 
 
 def on_audio_error(widget, err, msg=""):
@@ -7974,6 +7995,7 @@ class _UpdateBridge(QObject):
     """后台线程 → 主线程的信号桥"""
     checked = Signal(object)
     downloaded = Signal(object)
+    progress = Signal(object)
 
 
 class MainWindow(QMainWindow):
@@ -8109,6 +8131,7 @@ class MainWindow(QMainWindow):
         self._update_bridge = _UpdateBridge(self)
         self._update_bridge.checked.connect(self._on_update_checked)
         self._update_bridge.downloaded.connect(self._on_update_downloaded)
+        self._update_bridge.progress.connect(self._on_update_progress)
         self._update_checking = False
         self._update_downloading = False
         self._update_silent = True
@@ -8177,44 +8200,79 @@ class MainWindow(QMainWindow):
                                 ok_text="立即更新", cancel_text="稍后"):
             self._download_update(info)
 
+    def _close_update_toast(self):
+        lb = getattr(self, "_update_toast", None)
+        self._update_toast = None
+        if lb is not None:
+            try:
+                lb.deleteLater()
+            except Exception as _e:
+                log.debug("关闭更新提示失败：%s", _e)
+
     def _download_update(self, info):
         if self._update_downloading:
             return
         self._update_downloading = True
-        show_toast(self, f"正在下载 v{info.get('version')}…", 2500)
+        ver = info.get("version")
+        self._update_toast = show_toast(self, f"正在下载 v{ver}… 0%", 0)
         bridge = self._update_bridge
+        last = [0.0]
+
+        def on_prog(done, total):
+            now = time.time()
+            if now - last[0] < 0.2:
+                return
+            last[0] = now
+            bridge.progress.emit({"done": done, "total": total, "version": ver})
 
         def work():
             try:
-                path = ws_update.download_update(info)
+                path = ws_update.download_update(info, progress_cb=on_prog)
                 bridge.downloaded.emit({"ok": True, "info": info, "path": path})
             except Exception as e:
                 bridge.downloaded.emit({"ok": False, "error": str(e)})
 
         threading.Thread(target=work, daemon=True, name="update-download").start()
 
+    def _on_update_progress(self, res):
+        if not getattr(self, "_update_downloading", False):
+            return
+        ver = res.get("version")
+        done = int(res.get("done") or 0)
+        total = int(res.get("total") or 0)
+        if total > 0:
+            pct = min(100, int(done * 100 / total))
+            txt = f"正在下载 v{ver}… {pct}%（{done / 1048576:.1f}/{total / 1048576:.1f} MB）"
+        else:
+            txt = f"正在下载 v{ver}… {done / 1048576:.1f} MB"
+        update_toast(getattr(self, "_update_toast", None), txt)
+
     def _on_update_downloaded(self, res):
         self._update_downloading = False
         if not res.get("ok"):
+            self._close_update_toast()
             err = res.get("error") or "未知错误"
             log.warning("下载更新失败：%s", err)
             ModernDialog.info(f"下载更新失败：\n{err}", "更新失败", self)
             return
         info = res.get("info") or {}
         path = res.get("path") or ""
-        if not ModernDialog.confirm(
-                f"新版本 v{info.get('version')} 已下载并通过校验。\n"
-                "重启后生效，是否立即重启并更新？",
-                "更新就绪", self, ok_text="立即重启更新", cancel_text="稍后"):
-            return
+        # 傻瓜式更新：下载并通过校验后直接替换、自动重启，不再弹第二次确认
+        ver = info.get("version")
+        update_toast(getattr(self, "_update_toast", None), f"v{ver} 下载完成，正在安装并重启…")
+        try:
+            QApplication.processEvents()
+        except Exception as _e:
+            log.debug("刷新更新提示失败：%s", _e)
         try:
             ws_update.apply_update(path)
         except Exception as e:
+            self._close_update_toast()
             log.exception("启动更新替换失败")
             ModernDialog.info(f"无法开始更新：\n{e}", "更新失败", self)
             return
-        log.info("即将退出程序，由替换脚本完成更新")
-        QTimer.singleShot(150, QApplication.instance().quit)
+        log.info("更新包已就绪，自动替换并重启（v%s）", ver)
+        QTimer.singleShot(300, QApplication.instance().quit)
 
     def keyPressEvent(self, e):
         # 非对话框页面的按钮默认不响应 Enter，这里统一补上
