@@ -123,10 +123,10 @@ def parse_version(s) -> tuple:
 
 
 # ---------- 清单 ----------
-def _open(url: str, timeout: float = 10):
+def _open(url: str, timeout: float = 10, accept: str = None):
     req = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
-        "Accept": "application/vnd.github+json, application/json, */*",
+        "Accept": accept or "application/vnd.github+json, application/json, */*",
     })
     return urllib.request.urlopen(req, timeout=timeout)
 
@@ -147,22 +147,23 @@ def _parse_manifest(raw, source_url: str) -> dict:
     if "tag_name" in raw or ("assets" in raw and "version" not in raw):
         ver = str(raw.get("tag_name") or raw.get("name") or "").strip()
         notes = raw.get("body") or ""
-        url, sha, size = "", "", 0
+        url, api_url, sha, size = "", "", "", 0
         for a in (raw.get("assets") or []):
             nm = str(a.get("name") or "").lower()
             if nm.endswith(".exe"):
                 url = a.get("browser_download_url") or ""
+                api_url = a.get("url") or ""
                 size = int(a.get("size") or 0)
                 dg = str(a.get("digest") or "")
                 if dg.lower().startswith("sha256:"):
                     sha = dg.split(":", 1)[1].strip()
                 break
-        if not url:
+        if not url and not api_url:
             raise UpdateError("这个发行版里没有 .exe 安装包")
         if not ver:
             raise UpdateError("更新清单缺少版本号")
         return {"version": ver.lstrip("vV"), "notes": notes, "url": url,
-                "sha256": sha.lower(), "size": size}
+                "api_url": api_url, "sha256": sha.lower(), "size": size}
     # 自定义清单
     ver = str(raw.get("version") or raw.get("tag_name") or "").strip()
     url = str(raw.get("url") or raw.get("download_url") or "").strip()
@@ -215,29 +216,53 @@ def download_update(info: dict, dest: str = None, progress_cb=None,
     except Exception:
         pass
     expect = (info.get("sha256") or "").lower()
-    h = hashlib.sha256()
-    total = 0
     size = int(info.get("size") or 0)
+    # 优先走 GitHub API 资产地址（api.github.com 在国内通常可达，会 302 到 release-assets 域名）；
+    # 失败再退回 browser_download_url。两条路都是流式下载，校验放在下载成功之后统一做。
+    candidates = []
+    if info.get("api_url"):
+        candidates.append((info["api_url"], "application/octet-stream"))
+    if url:
+        candidates.append((url, None))
+    last_err = None
+    got = ""
+    total = 0
     try:
-        with _open(url, timeout) as r, open(part, "wb") as f:
-            while True:
-                chunk = r.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                h.update(chunk)
-                total += len(chunk)
-                if progress_cb:
+        for cu, acc in candidates:
+            h = hashlib.sha256()
+            total = 0
+            try:
+                with _open(cu, timeout, accept=acc) as r, open(part, "wb") as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        h.update(chunk)
+                        total += len(chunk)
+                        if progress_cb:
+                            try:
+                                progress_cb(total, size)
+                            except Exception:
+                                pass
+                    f.flush()
                     try:
-                        progress_cb(total, size)
+                        os.fsync(f.fileno())
                     except Exception:
                         pass
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except Exception:
-                pass
-        got = h.hexdigest().lower()
+                got = h.hexdigest().lower()
+                break
+            except Exception as e:
+                last_err = e
+                got = ""
+                log.warning("下载地址不可用（%s…）：%s", cu[:60], e)
+                if os.path.exists(part):
+                    try:
+                        os.remove(part)
+                    except Exception:
+                        pass
+        if not got:
+            raise UpdateError(f"下载失败：{last_err}")
         if expect and got != expect:
             raise UpdateError(f"安装包校验失败：SHA-256 不匹配（期望 {expect[:12]}…，实际 {got[:12]}…）")
         if not expect:
