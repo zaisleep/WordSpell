@@ -27,11 +27,11 @@
 
 1. 启动后后台静默检查（设置里可关闭「自动检查更新」），也可以在 设置 → 数据管理 → 检查更新 手动检查
 2. 读取 `https://api.github.com/repos/zaisleep/WordSpell/releases/latest` 的 `tag_name` 与 `.exe` 资产
-3. 点「立即更新」后全自动：下载（底部实时显示进度）→ 校验 SHA-256（Release 资产带 digest 时）→ 写替换批处理 → 自动退出 → 替换旧 exe → 自动重启并清理 `.old`，无需二次确认
+3. 点「立即更新」后全自动：弹出与软件风格一致的圆角进度卡片（百分比、进度条、已下载/总大小）实时显示下载 → 校验 SHA-256（Release 资产带 digest 时）→ 写替换批处理 → 自动退出 → 替换旧 exe → 自动重启并清理 `.old`，无需二次确认
 
 ### 发布新版本
 
-1. 修改 `version.py` 的 `APP_VERSION`（必须比线上版本大，如 `1.1.2`）
+1. 修改 `version.py` 的 `APP_VERSION`（必须比线上版本大，如 `1.1.3`）
 2. 运行 `python tools/release.py`（需要本机已登录 `gh auth login`，或设置环境变量 `GH_TOKEN`）
    - 脚本会调用 PyInstaller 重新打包 `dist\WordSpell.exe`
    - 然后 `gh release create v<版本> dist\WordSpell.exe` 发布到本仓库 Releases
@@ -39,7 +39,7 @@
 也可以手动：打包后执行
 
 ```
-gh release create v1.1.2 dist\WordSpell.exe -t "v1.1.2" -n "更新说明"
+gh release create v1.1.3 dist\WordSpell.exe -t "v1.1.3" -n "更新说明"
 ```
 
 ## 从源码运行 / 打包

@@ -823,7 +823,7 @@ _audio_err_last = 0.0
 
 
 def show_toast(widget, text: str, ms: int = 2600):
-    """窗口底部浮一条轻提示，到点自动消失（不打断操作的小反馈）；ms<=0 表示常驻，返回标签以便更新文字"""
+    """窗口底部浮一条轻提示，到点自动消失（不打断操作的小反馈）"""
     lb = None
     try:
         win = widget.window() if widget is not None else None
@@ -851,23 +851,6 @@ def show_toast(widget, text: str, ms: int = 2600):
         log.debug("show_toast 失败：%s", _e)
         return None
     return lb
-
-
-def update_toast(lb, text: str):
-    """更新一条常驻 toast 的文字并重新居中"""
-    try:
-        if lb is None:
-            return
-        lb.setText(text)
-        lb.adjustSize()
-        win = lb.parentWidget()
-        if win is not None:
-            x = max(12, (win.width() - lb.width()) // 2)
-            y = max(12, win.height() - lb.height() - 100)
-            lb.move(x, y)
-            lb.raise_()
-    except Exception as _e:
-        log.debug("update_toast 失败：%s", _e)
 
 
 def on_audio_error(widget, err, msg=""):
@@ -1977,6 +1960,182 @@ class ModernDialog(QDialog):
         d.set_message(msg)
         d.exec()
         return d._result == 1  # 点了 primary 返回 True
+
+
+# ============================================================
+# 自动更新进度卡片
+# ============================================================
+class UpdateProgressDialog(QDialog):
+    """下载更新时的进度卡片：沿用 ModernDialog 的圆角卡片风格，跟随深浅主题，不可手动关闭。"""
+
+    def __init__(self, version: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("正在更新")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self._allow_close = False
+
+        dark = bool(getattr(parent, "_dark", False))
+        if dark:
+            c = dict(card="#24243a", title="#f5f7fd", text="#9aa3bd", sub="#7c86a0",
+                     line="#37374f", edge="#34344e", accent="#82a0ff")
+        else:
+            c = dict(card="#ffffff", title="#1b2130", text="#7a8496", sub="#98a2b3",
+                     line="#e9edf4", edge="#e6eaf2", accent="#3565ff")
+        self._card_color = c["card"]
+        self.setStyleSheet(f"QDialog {{ background:{c['card']}; }}")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName("upCard")
+        card.setStyleSheet(
+            f"QFrame#upCard {{ background:{c['card']};"
+            f" border:1px solid {c['edge']}; border-radius:16px; }}"
+            "QLabel { background:transparent; font-family:\"Microsoft YaHei UI\"; }")
+        outer.addWidget(card)
+
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(30, 26, 30, 24)
+        lay.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        title = QLabel("正在更新")
+        title.setStyleSheet(f"font-size:19px; font-weight:700; color:{c['title']};")
+        head.addWidget(title)
+        head.addStretch()
+        self._ver_lbl = QLabel(f"v{version}")
+        self._ver_lbl.setStyleSheet(
+            f"font-size:12px; font-weight:600; color:{c['accent']};"
+            f" background:{c['line']}; border-radius:9px; padding:2px 10px;")
+        head.addWidget(self._ver_lbl)
+        lay.addLayout(head)
+        lay.addSpacing(14)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._stage = QLabel(f"正在下载 v{version}")
+        self._stage.setStyleSheet(f"font-size:14px; color:{c['text']};")
+        row.addWidget(self._stage)
+        row.addStretch()
+        self._pct_lbl = QLabel("0%")
+        self._pct_lbl.setStyleSheet(
+            f"font-size:15px; font-weight:700; color:{c['accent']};")
+        row.addWidget(self._pct_lbl)
+        lay.addLayout(row)
+        lay.addSpacing(10)
+
+        self._bar = SlimProgress(card, dark=dark)
+        self._bar.setFixedHeight(8)
+        self._bar.setRange(0, 1000)
+        self._bar.setValue(0)
+        lay.addWidget(self._bar)
+        lay.addSpacing(10)
+
+        self._detail = QLabel("准备下载…")
+        self._detail.setStyleSheet(f"font-size:12px; color:{c['sub']};")
+        lay.addWidget(self._detail)
+        lay.addSpacing(16)
+
+        div = QFrame()
+        div.setFixedHeight(1)
+        div.setStyleSheet(f"background:{c['line']}; border:none;")
+        lay.addWidget(div)
+        lay.addSpacing(12)
+
+        hint = QLabel("下载完成后会自动校验、安装并重启，无需其他操作")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet(f"font-size:13px; color:{c['text']};")
+        lay.addWidget(hint)
+
+        self.setFixedWidth(440)
+        self.adjustSize()
+        QTimer.singleShot(0, self._apply_native_rounding)
+
+    def _apply_native_rounding(self):
+        apply_round_window_region(self, 16)
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except Exception as _e:
+            log.debug("更新进度窗圆角设置失败：%s", _e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(self._card_color))
+        p.end()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._apply_native_rounding)
+        QTimer.singleShot(0, self._place_dialog)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.isVisible():
+            QTimer.singleShot(0, self._apply_native_rounding)
+
+    def _place_dialog(self):
+        host = self.parentWidget()
+        if host is None:
+            return
+        host = host.window()
+        origin = host.mapToGlobal(QPoint(0, 0))
+        x = origin.x() + (host.width() - self.width()) // 2
+        y = origin.y() + max(24, int((host.height() - self.height()) * 0.42))
+        self.move(x, y)
+
+    # 下载过程中不允许手动关闭（Esc / Alt+F4），由程序在完成或失败时关闭
+    def reject(self):
+        if self._allow_close:
+            super().reject()
+
+    def closeEvent(self, e):
+        if self._allow_close:
+            e.accept()
+        else:
+            e.ignore()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def set_progress(self, done: int, total: int):
+        try:
+            done = max(0, int(done))
+            total = max(0, int(total))
+            if total > 0:
+                pct = min(100, int(done * 100 / total))
+                self._pct_lbl.setText(f"{pct}%")
+                self._bar.setValue(min(1000, int(done * 1000 / total)))
+                self._detail.setText(
+                    f"{done / 1048576:.1f} / {total / 1048576:.1f} MB")
+            else:
+                self._pct_lbl.setText("")
+                self._detail.setText(f"已下载 {done / 1048576:.1f} MB")
+        except Exception as _e:
+            log.debug("更新进度刷新失败：%s", _e)
+
+    def set_finished(self):
+        try:
+            self._stage.setText("下载完成，正在安装并重启…")
+            self._pct_lbl.setText("100%")
+            self._bar.setValue(1000)
+            self._detail.setText("已通过完整性校验")
+        except Exception as _e:
+            log.debug("更新完成状态刷新失败：%s", _e)
+
+    def close_force(self):
+        self._allow_close = True
+        self.close()
 
 
 # ============================================================
@@ -8134,6 +8293,7 @@ class MainWindow(QMainWindow):
         self._update_bridge.progress.connect(self._on_update_progress)
         self._update_checking = False
         self._update_downloading = False
+        self._update_dialog = None
         self._update_silent = True
         self.settings_page.check_update_requested.connect(self._manual_check_update)
         if bool(self.settings.get("auto_update")):
@@ -8200,21 +8360,28 @@ class MainWindow(QMainWindow):
                                 ok_text="立即更新", cancel_text="稍后"):
             self._download_update(info)
 
-    def _close_update_toast(self):
-        lb = getattr(self, "_update_toast", None)
-        self._update_toast = None
-        if lb is not None:
+    def _close_update_dialog(self):
+        d = getattr(self, "_update_dialog", None)
+        self._update_dialog = None
+        if d is not None:
             try:
-                lb.deleteLater()
+                d.close_force()
+                d.deleteLater()
             except Exception as _e:
-                log.debug("关闭更新提示失败：%s", _e)
+                log.debug("关闭更新进度窗失败：%s", _e)
 
     def _download_update(self, info):
         if self._update_downloading:
             return
         self._update_downloading = True
         ver = info.get("version")
-        self._update_toast = show_toast(self, f"正在下载 v{ver}… 0%", 0)
+        try:
+            self._update_dialog = UpdateProgressDialog(ver, self)
+            self._update_dialog.show()
+            self._update_dialog.raise_()
+        except Exception:
+            self._update_dialog = None
+            log.exception("创建更新进度窗失败")
         bridge = self._update_bridge
         last = [0.0]
 
@@ -8237,20 +8404,14 @@ class MainWindow(QMainWindow):
     def _on_update_progress(self, res):
         if not getattr(self, "_update_downloading", False):
             return
-        ver = res.get("version")
-        done = int(res.get("done") or 0)
-        total = int(res.get("total") or 0)
-        if total > 0:
-            pct = min(100, int(done * 100 / total))
-            txt = f"正在下载 v{ver}… {pct}%（{done / 1048576:.1f}/{total / 1048576:.1f} MB）"
-        else:
-            txt = f"正在下载 v{ver}… {done / 1048576:.1f} MB"
-        update_toast(getattr(self, "_update_toast", None), txt)
+        d = getattr(self, "_update_dialog", None)
+        if d is not None:
+            d.set_progress(int(res.get("done") or 0), int(res.get("total") or 0))
 
     def _on_update_downloaded(self, res):
         self._update_downloading = False
         if not res.get("ok"):
-            self._close_update_toast()
+            self._close_update_dialog()
             err = res.get("error") or "未知错误"
             log.warning("下载更新失败：%s", err)
             ModernDialog.info(f"下载更新失败：\n{err}", "更新失败", self)
@@ -8259,15 +8420,17 @@ class MainWindow(QMainWindow):
         path = res.get("path") or ""
         # 傻瓜式更新：下载并通过校验后直接替换、自动重启，不再弹第二次确认
         ver = info.get("version")
-        update_toast(getattr(self, "_update_toast", None), f"v{ver} 下载完成，正在安装并重启…")
+        d = getattr(self, "_update_dialog", None)
+        if d is not None:
+            d.set_finished()
         try:
             QApplication.processEvents()
         except Exception as _e:
-            log.debug("刷新更新提示失败：%s", _e)
+            log.debug("刷新更新进度窗失败：%s", _e)
         try:
             ws_update.apply_update(path)
         except Exception as e:
-            self._close_update_toast()
+            self._close_update_dialog()
             log.exception("启动更新替换失败")
             ModernDialog.info(f"无法开始更新：\n{e}", "更新失败", self)
             return
