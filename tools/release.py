@@ -15,9 +15,25 @@ from version import APP_VERSION, BUILD_DATE  # noqa: E402
 REPO = "zaisleep/WordSpell"
 
 
+def _token() -> str:
+    t = (os.environ.get("GH_TOKEN") or "").strip()
+    if t:
+        return t
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    p = os.path.join(base, "WordSpell", "github_token.txt")
+    if os.path.exists(p):
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
+
+
 def main() -> int:
     os.chdir(ROOT)
     py = sys.executable
+    tok = _token()
+    if not tok:
+        print("没有 GitHub 令牌：请设置 GH_TOKEN 环境变量，或把令牌写入 %APPDATA%\\WordSpell\\github_token.txt")
+        return 1
     print(f"[1/3] 打包 WordSpell v{APP_VERSION} ({BUILD_DATE}) ...")
     cmd = [
         py, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onefile",
@@ -35,6 +51,7 @@ def main() -> int:
     print(f"[2/3] 上传发布 v{APP_VERSION} ...")
     notes = f"v{APP_VERSION}（{BUILD_DATE}）自动发布。"
     env = dict(os.environ)
+    env["GH_TOKEN"] = tok
     r = subprocess.call([
         "gh", "release", "create", f"v{APP_VERSION}", exe,
         "--repo", REPO, "--title", f"v{APP_VERSION}", "--notes", notes,
