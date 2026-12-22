@@ -1961,6 +1961,17 @@ class ModernDialog(QDialog):
         d.exec()
         return d._result == 1  # 点了 primary 返回 True
 
+    @classmethod
+    def confirm_danger(cls, msg: str, title: str = "请确认", parent=None,
+                       ok_text: str = "删除", cancel_text: str = "取消",
+                       floor: bool = False):
+        """红色主按钮的确认框，用于卸载等不可恢复操作"""
+        d = cls(title, buttons=[(cancel_text, "normal"), (ok_text, "danger")],
+                parent=parent, floor=floor)
+        d.set_message(msg)
+        d.exec()
+        return d._result == 1  # 点了 danger 返回 True
+
 
 # ============================================================
 # 自动更新进度卡片
@@ -7579,6 +7590,7 @@ class SettingsPage(QWidget):
     theme_changed = Signal(str)
     wallpaper_changed = Signal(str)
     check_update_requested = Signal()
+    uninstall_requested = Signal()
 
     def __init__(self, settings: Settings, progress: ProgressStore = None, parent=None):
         super().__init__(parent)
@@ -7869,6 +7881,25 @@ class SettingsPage(QWidget):
         br2.addStretch()
         br2.addWidget(self.version_label)
         b4.addLayout(br2)
+
+        # 第三行：卸载
+        self.uninstall_btn = QPushButton("卸载 WordSpell")
+        self.uninstall_btn.setFixedHeight(42)
+        self.uninstall_btn.setCursor(Qt.PointingHandCursor)
+        self.uninstall_btn.setStyleSheet("""
+            QPushButton { background:transparent; color:#e5484d;
+                border:1px solid #e5484d; border-radius:10px;
+                font-size:14px; font-weight:600; padding:0 18px; }
+            QPushButton:hover { background:#e5484d; color:#fff; }
+            QPushButton:pressed { background:#c8353a; color:#fff; }
+            QPushButton:focus { border:2px solid #d6b37a; }
+        """)
+        self.uninstall_btn.installEventFilter(self)
+        self.uninstall_btn.clicked.connect(self.uninstall_requested.emit)
+        urow = QHBoxLayout()
+        urow.addWidget(self.uninstall_btn)
+        urow.addStretch()
+        b4.addLayout(urow)
 
         self.save_btn = QPushButton("保存设置")
         self.save_btn.setObjectName("saveBtn")
@@ -8296,6 +8327,7 @@ class MainWindow(QMainWindow):
         self._update_dialog = None
         self._update_silent = True
         self.settings_page.check_update_requested.connect(self._manual_check_update)
+        self.settings_page.uninstall_requested.connect(self._on_uninstall_requested)
         if bool(self.settings.get("auto_update")):
             QTimer.singleShot(6000, self._auto_check_update)
 
@@ -8311,6 +8343,32 @@ class MainWindow(QMainWindow):
 
     def _manual_check_update(self):
         self._check_update(silent=False)
+
+    def _on_uninstall_requested(self):
+        try:
+            local = os.environ.get("LOCALAPPDATA") or ""
+            install = os.path.join(local, "Programs", "WordSpell") if local else "（未知）"
+            data = ws_update.app_data_dir()
+        except Exception:
+            install = "（未知）"
+            data = "（未知）"
+        msg = ("确定要卸载 WordSpell 吗？\n\n"
+               "将删除以下内容（不可恢复）：\n"
+               f"· 程序目录：{install}\n"
+               f"· 学习数据与设置：{data}\n"
+               "· 桌面快捷方式\n\n"
+               "如需保留学习进度，请先取消，并在「数据管理」中导出备份。")
+        if not ModernDialog.confirm_danger(msg, "卸载 WordSpell", self,
+                                           ok_text="卸载", cancel_text="取消"):
+            return
+        try:
+            ws_update.uninstall()
+        except Exception as e:
+            log.exception("启动卸载失败")
+            ModernDialog.info(f"无法开始卸载：\n{e}", "卸载失败", self)
+            return
+        log.info("已开始卸载：清理程序、数据与快捷方式后自动退出")
+        QTimer.singleShot(300, QApplication.instance().quit)
 
     def _check_update(self, silent=False):
         if self._update_checking:

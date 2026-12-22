@@ -423,3 +423,101 @@ def cleanup_old_version():
             log.info("已清理旧版本残留：%s", old)
         except Exception as e:
             log.debug("清理 %s 失败（稍后自动覆盖）：%s", old, e)
+
+
+# ---------- 卸载 ----------
+def uninstall() -> str:
+    """写卸载批处理并后台启动（调用方随后应立刻退出程序）。
+
+    批处理会等待当前进程退出后，依次删除：
+    1. 桌面快捷方式（当前用户桌面 + 公共桌面）
+    2. 安装目录（%LOCALAPPDATA%\\Programs\\WordSpell）
+    3. 全部用户数据（%APPDATA%\\WordSpell：进度 / 设置 / 日志 / 更新缓存 / 凭据）
+    返回批处理路径。
+    """
+    if not getattr(sys, "frozen", False):
+        raise UpdateError("开发模式下不能卸载（需运行打包后的 exe）")
+    data = app_data_dir()
+    local = os.environ.get("LOCALAPPDATA") or ""
+    install = os.path.join(local, "Programs", "WordSpell") if local else ""
+    desktop = os.path.join(os.path.expanduser("~"), "Desktop", "WordSpell.lnk")
+    public = os.path.join(os.environ.get("PUBLIC") or r"C:\Users\Public",
+                          "Desktop", "WordSpell.lnk")
+    pid = os.getpid()
+    tmpdir = os.environ.get("TEMP") or os.path.dirname(install) or os.path.expanduser("~")
+    bat = os.path.join(tmpdir, f"WordSpell_uninstall_{pid}.bat")
+    tl = os.path.join(tmpdir, f"WordSpell_uninstall_{pid}.tmp")
+    logfile = os.path.join(tmpdir, f"WordSpell_uninstall_{pid}.log")
+
+    lines = [
+        "@echo off",
+        "setlocal EnableDelayedExpansion",
+        f'set "PID={pid}"',
+        f'set "INSTALL={install}"',
+        f'set "DATA={data}"',
+        f'set "LNK1={desktop}"',
+        f'set "LNK2={public}"',
+        f'set "TL={tl}"',
+        f'set "LOG={logfile}"',
+        f'>>"%LOG%" echo [%date% %time%] 卸载脚本启动 pid=%PID%',
+        "set /a TRY=0",
+        ":wait_exit",
+        "set /a TRY+=1",
+        "if !TRY! GTR 600 goto cleanup",
+        'tasklist /FI "PID eq %PID%" /NH > "%TL%" 2>nul',
+        'findstr /C:" %PID% " "%TL%" >nul 2>nul',
+        "if not errorlevel 1 (",
+        "    ping -n 1 -w 500 127.0.0.1 >nul",
+        "    goto wait_exit",
+        ")",
+        ":cleanup",
+        "ping -n 2 127.0.0.1 >nul",
+        'if exist "%LNK1%" del /f /q "%LNK1%" >nul 2>nul',
+        'if exist "%LNK2%" del /f /q "%LNK2%" >nul 2>nul',
+        "set /a TRY2=0",
+        ":rm_install",
+        "set /a TRY2+=1",
+        'if exist "%INSTALL%" (',
+        '    rd /s /q "%INSTALL%" >nul 2>nul',
+        "    if exist \"%INSTALL%\" (",
+        "        if !TRY2! LSS 30 (",
+        "            ping -n 1 -w 400 127.0.0.1 >nul",
+        "            goto rm_install",
+        "        )",
+        "    )",
+        ")",
+        "set /a TRY3=0",
+        ":rm_data",
+        "set /a TRY3+=1",
+        'if exist "%DATA%" (',
+        '    rd /s /q "%DATA%" >nul 2>nul',
+        "    if exist \"%DATA%\" (",
+        "        if !TRY3! LSS 30 (",
+        "            ping -n 1 -w 400 127.0.0.1 >nul",
+        "            goto rm_data",
+        "        )",
+        "    )",
+        ")",
+        f'>>"%LOG%" echo [%date% %time%] 卸载完成 install_exist=%INSTALL% data_exist=%DATA%',
+        'if exist "%TL%" del /f /q "%TL%" >nul 2>nul',
+        "del /f /q \"%~f0\" >nul 2>nul",
+        "exit /b 0",
+    ]
+    _write_bat(bat, "\r\n".join(lines) + "\r\n")
+    log.info("卸载批处理已生成：%s（等待进程 %s 退出后清理）", bat, pid)
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("_PYI_", "PYINSTALLER", "_MEIPASS"))}
+    subprocess.Popen(
+        ["cmd.exe", "/c", bat],
+        creationflags=flags,
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    )
+    return bat

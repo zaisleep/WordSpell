@@ -44,7 +44,7 @@ WordSpell 是一款 Windows 桌面端英语拼写记忆软件。它与市面上"
 - 深色 / 浅色主题、Bing 每日壁纸 / 自定义壁纸、每日金句、按键音效、音节灰点分隔
 
 **稳**
-- 一键自动更新、崩溃日志、损坏存档自动回滚、进度导入导出
+- 一键自动更新、崩溃日志、损坏存档自动回滚、进度导入导出、一键卸载（清理程序与全部数据）
 
 ## 内置词库
 
@@ -71,6 +71,10 @@ WordSpell 是一款 Windows 桌面端英语拼写记忆软件。它与市面上"
 - 更新源为本仓库 [Releases](https://github.com/zaisleep/WordSpell/releases) 的 `releases/latest`。
 - 可选：在 `%APPDATA%\WordSpell\update.json` 写 `{"repo": "owner/repo"}` 或 `{"feed": "清单URL"}` 覆盖默认源。
 - **发布节奏**：小修小改不在每次提交时发版，攒够一批有意义的功能或修复后，再统一升版本号、发布一次。
+
+## 卸载
+
+在 **设置 → 数据管理 → 卸载 WordSpell** 一键卸载：确认后自动退出程序，并清理桌面快捷方式、程序目录（`%LOCALAPPDATA%\Programs\WordSpell`）与全部本地数据（`%APPDATA%\WordSpell`）。卸载不可恢复，如需保留进度请先导出备份。
 
 ## 数据与隐私
 
