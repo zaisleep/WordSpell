@@ -1,69 +1,111 @@
-# WordSpell —— 考研英语拼写记忆助手
+# WordSpell · 拼写记单词
 
-纯键盘敲拼写的单词记忆桌面软件（PySide6 界面，PyInstaller 单文件打包），内置考研 / 高考 / 雅思词库，按遗忘曲线自动安排新词与复习，带自动更新与崩溃日志。
+> 不点选择题，纯靠键盘把单词拼出来的英语记忆桌面软件。
 
-## 功能
+![WordSpell 主页](learn.png)
 
-- **今日学习**：每日新词 + 到期复习，先看词卡（音标 / 释义 / 例句 / 真人发音）再拼写
-- **拼写判定**：逐字母比对，对的位置亮绿、错的位置亮红，提交后逐个闪正确拼写
-- **错词本**：拼错自动进入错词本，可单独重练
-- **形近词**：独立的形近 / 易混词专项训练
-- **全库拼写**：按词库顺序通刷，可只看未掌握
-- **查词**：本地词库 + 在线词典补充释义
-- **多词库**：考研 / 高考 / 雅思（可在设置中切换）
-- **其他**：深色 / 浅色主题、每日金句、Bing 每日壁纸、按键音效、数据导入导出、检查更新、崩溃日志
+[![Version](https://img.shields.io/badge/version-1.1.3-4f7cff)](https://github.com/zaisleep/WordSpell/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-2b2b3d)](https://github.com/zaisleep/WordSpell/releases)
+[![Python](https://img.shields.io/badge/python-3.13-3776ab)](https://www.python.org/)
+[![UI](https://img.shields.io/badge/UI-PySide6-41cd52)](https://doc.qt.io/qtforpython-6/)
 
-## 数据位置
+WordSpell 是一款面向考研 / 高考 / 雅思备考的单词拼写记忆桌面软件。它不靠"看熟了就算会"，而是**只给中文释义，逼你把整个英文单词敲出来**；再按艾宾浩斯遗忘曲线自动安排每天的新词与复习，把"会认"变成"会写"。
 
-- 学习进度：`%APPDATA%\WordSpell\progress.json`（自动保留 `.bak` 备份）
-- 设置：`%APPDATA%\WordSpell\settings.json`
-- 日志：`%APPDATA%\WordSpell\logs\app.log`、`crash-*.txt`
-- 更新缓存：`%APPDATA%\WordSpell\update\`
-- 更新源配置（可选，优先级高于内置仓库）：`%APPDATA%\WordSpell\update.json`，内容 `{"repo": "owner/repo"}` 或 `{"feed": "清单URL"}`
+界面基于 PySide6 自绘，支持深 / 浅双主题、Bing 每日壁纸与每日金句；自动更新、崩溃日志、原子存档均已内置，学习数据全部保存在本地。
 
-## 自动更新
+---
 
-程序默认从本仓库的 GitHub Releases 检查更新：
+## ✨ 功能特色
 
-1. 启动后后台静默检查（设置里可关闭「自动检查更新」），也可以在 设置 → 数据管理 → 检查更新 手动检查
-2. 读取 `https://api.github.com/repos/zaisleep/WordSpell/releases/latest` 的 `tag_name` 与 `.exe` 资产
-3. 点「立即更新」后全自动：弹出与软件风格一致的圆角进度卡片（百分比、进度条、已下载/总大小）实时显示下载 → 校验 SHA-256（Release 资产带 digest 时）→ 写替换批处理 → 自动退出 → 替换旧 exe → 自动重启并清理 `.old`，无需二次确认
+| 模块 | 说明 |
+| --- | --- |
+| **今日学习** | 每日新词 + 到期复习；先看词卡（音标 / 释义 / 例句 / 真人发音），再进入拼写 |
+| **拼写判定** | 逐字母实时比对：对的位置亮绿、错的位置亮红；提交后逐个字母闪出正确拼写，必须重敲到对为止 |
+| **遗忘曲线** | 拼对一次间隔 0 → 1 → 3 → 7 → 15 → 30 → 60 天，满 60 天记为「已掌握」；拼错立刻打回当天重练 |
+| **错词本** | 拼错的词自动收入错词本，可单独重练、逐个消灭 |
+| **形近词** | 易混 / 形近词专项对比训练，专治 look-alike 混淆 |
+| **全库拼写** | 按词库顺序通刷，可只看未掌握的词 |
+| **在线查词** | 本地词库 + 在线词典补充释义，随时查词补义 |
+| **多词库** | 考研 / 高考 / 雅思一键切换，词库与进度分别独立记录 |
+| **个性外观** | 深色 / 浅色主题、Bing 每日壁纸 / 自定义壁纸、每日金句、打字音效、音节灰点提示 |
+| **省心机制** | 一键自动更新（圆角进度卡片）、崩溃日志、损坏存档自动回滚、学习进度导入导出 |
 
-### 发布新版本
+## 📚 内置词库
 
-1. 修改 `version.py` 的 `APP_VERSION`（必须比线上版本大，如 `1.1.3`）
-2. 运行 `python tools/release.py`（需要本机已登录 `gh auth login`，或设置环境变量 `GH_TOKEN`）
-   - 脚本会调用 PyInstaller 重新打包 `dist\WordSpell.exe`
-   - 然后 `gh release create v<版本> dist\WordSpell.exe` 发布到本仓库 Releases
+| 词库 | 词数 | 数据文件 |
+| --- | ---: | --- |
+| 考研英语 | 4800+ | `data/words_kaoyan.json` |
+| 高考英语 | 4480+ | `data/words_gaokao.json` |
+| 雅思 | 5010+ | `data/words_ielts.json` |
 
-也可以手动：打包后执行
+> 词库为本地 JSON，格式简单，可自行追加或替换为自己整理的单词表。
 
-```
-gh release create v1.1.3 dist\WordSpell.exe -t "v1.1.3" -n "更新说明"
-```
+## 📥 下载与使用
 
-## 从源码运行 / 打包
+1. 前往 [Releases](https://github.com/zaisleep/WordSpell/releases) 下载最新 `WordSpell.exe`（单文件，免安装）。
+2. 双击运行即可；首次启动会在 `%APPDATA%\WordSpell\` 下生成进度与设置文件。
+3. 在主页点「开始今日学习」；在左上角「设置」里可切换词库、调整每日新词量（默认 20）、美音 / 英音、主题、壁纸与自动更新开关。
 
-```
+> 发音、Bing 壁纸与在线查词需要联网；离线时其余功能均可正常使用。
+
+## 🔄 自动更新
+
+- 启动后后台静默检查更新（可在设置中关闭），也可在 **设置 → 数据管理 → 检查更新** 手动触发。
+- 发现新版本后点一次「立即更新」即可：程序弹出与软件风格一致的圆角进度卡片实时显示下载进度 → 校验 SHA-256 → 自动退出、替换旧 exe、重启并清理旧版本，全程无需二次确认。
+- 更新源为本仓库的 [GitHub Releases](https://github.com/zaisleep/WordSpell/releases)（读取 `releases/latest` 的 tag 与 `WordSpell.exe` 资产及其 `digest`）。
+- 可选配置：在 `%APPDATA%\WordSpell\update.json` 写入 `{"repo": "owner/repo"}` 或 `{"feed": "清单URL"}` 可覆盖默认更新源。
+- **发布节奏**：小修小改不再逐条发 Release，攒够一批有意义的功能或修复后再升版本号、统一发布一次。
+
+## 🗂 数据与隐私
+
+所有学习数据仅保存在本机，不上传任何服务器：
+
+| 内容 | 路径 |
+| --- | --- |
+| 学习进度 | `%APPDATA%\WordSpell\progress.json`（自动保留 `.bak` 备份，损坏自动回滚） |
+| 设置 | `%APPDATA%\WordSpell\settings.json` |
+| 日志 / 崩溃报告 | `%APPDATA%\WordSpell\logs\app.log`、`crash-*.txt` |
+| 更新缓存 | `%APPDATA%\WordSpell\update\` |
+
+换电脑时复制 `progress.json` 即可迁移进度，也可在设置页导入 / 导出。
+
+## 🛠 从源码运行 / 打包
+
+```powershell
 python -m venv .venv
 .venv\Scripts\pip install PySide6 pyinstaller cmudict
 .venv\Scripts\python main.py
 ```
 
-打包（Windows）：
+打包单文件 exe（Windows）：
 
-```
-.venv\Scripts\python -m PyInstaller --noconfirm --windowed --onefile --name WordSpell ^
+```powershell
+.venv\Scripts\python -m PyInstaller --noconfirm --windowed --onefile --name WordSpell `
   --icon assets\icon.ico --add-data "data;data" --add-data "assets;assets" --collect-all cmudict main.py
 ```
 
-## 目录
+发布新版本（需先设置环境变量 `GH_TOKEN`，或本机执行过 `gh auth login`）：
 
-- `main.py`：界面与交互
-- `core.py`：词库、进度、调度算法、存档
-- `ws_update.py`：自动更新
-- `ws_log.py`：日志与崩溃收集
-- `version.py`：版本号
-- `data/`：词库与金句
-- `assets/`：图标与音效
-- `tools/`：辅助脚本（`release.py` 发布脚本等）
+```powershell
+.venv\Scripts\python tools\release.py
+```
+
+脚本会重新打包 `dist\WordSpell.exe` 并创建对应的 GitHub Release。
+
+## 📁 项目结构
+
+```
+WordSpell/
+├─ main.py            # 界面、页面交互、自动更新 UI、打卡图
+├─ core.py            # 词库、进度、遗忘曲线调度、存档
+├─ ws_update.py       # 自动更新：检查、下载、校验、替换重启
+├─ ws_log.py          # 日志与崩溃报告
+├─ version.py         # 版本号与构建日期
+├─ data/              # 词库、单元划分、每日金句
+├─ assets/            # 图标、打字音效
+└─ tools/             # 发布脚本、词库单元生成脚本
+```
+
+## 📮 反馈
+
+使用中遇到问题或有词库 / 功能建议，欢迎在 [Issues](https://github.com/zaisleep/WordSpell/issues) 留言，或附上 `%APPDATA%\WordSpell\logs\` 下的日志，方便定位问题。
