@@ -7469,6 +7469,8 @@ class LookupPage(QWidget):
 # 现代滑动开关（替代原生复选框）
 # ============================================================
 class ToggleSwitch(QWidget):
+    toggled = Signal(bool)
+
     def __init__(self, text: str, dark: bool, parent=None):
         super().__init__(parent)
         self._on = False
@@ -7526,6 +7528,7 @@ class ToggleSwitch(QWidget):
             return
         self._on = bool(value)
         self._apply_visual(animate=self.isVisible())
+        self.toggled.emit(self._on)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -7591,6 +7594,7 @@ class SettingsPage(QWidget):
     wallpaper_changed = Signal(str)
     check_update_requested = Signal()
     uninstall_requested = Signal()
+    bank_changed = Signal()
 
     def __init__(self, settings: Settings, progress: ProgressStore = None, parent=None):
         super().__init__(parent)
@@ -7810,7 +7814,7 @@ class SettingsPage(QWidget):
             f"{'#c7cce0' if self._dark else '#2b3245'}; background:transparent;")
         hl.addWidget(big)
         hl.addWidget(sub)
-        kbd = QLabel("Tab 切换控件 · 空格开关 · Ctrl+S 保存 · Esc 返回")
+        kbd = QLabel("Tab 切换控件 · 空格开关 · 改动自动保存 · Esc 返回")
         hint_color = "#dde3f5" if self._dark else "#1f2739"
         kbd.setStyleSheet(
             f"font-size:13px; font-weight:700; color:{hint_color};"
@@ -7901,22 +7905,24 @@ class SettingsPage(QWidget):
         urow.addStretch()
         b4.addLayout(urow)
 
-        self.save_btn = QPushButton("保存设置")
-        self.save_btn.setObjectName("saveBtn")
-        self.save_btn.setFixedHeight(50)
-        self.save_btn.setCursor(Qt.PointingHandCursor)
-        self.save_btn.setStyleSheet("""
-            QPushButton#saveBtn { background:#4f7cff; color:#fff; border:none;
-                border-radius:12px; font-size:16px; font-weight:700; }
-            QPushButton#saveBtn:hover { background:#5d87ff; }
-            QPushButton#saveBtn:pressed { background:#3f66e0; }
-            QPushButton#saveBtn:focus { border:2px solid #d6b37a; }
-            QPushButton#saveBtn[success="true"] { background:#2ecc71; }
-        """)
-        self.save_btn.installEventFilter(self)
-        self.save_btn.clicked.connect(self._save)
-        b4.addWidget(self.save_btn)
+        self.save_hint = QLabel("✓ 设置改动会自动保存，无需手动确认")
+        self.save_hint.setStyleSheet(
+            f"font-size:13px; color:{self._c['sub']}; background:transparent;")
+        shrow = QHBoxLayout()
+        shrow.addWidget(self.save_hint)
+        shrow.addStretch()
+        b4.addLayout(shrow)
         cv.addWidget(self._wrappers[-1])
+
+        # 自动保存：改动即时落盘并生效，不再需要点“保存设置”
+        self.bank_combo.currentIndexChanged.connect(self._on_bank_changed)
+        self.book_combo.currentIndexChanged.connect(self._on_bank_changed)
+        self.daily.currentIndexChanged.connect(self._auto_save)
+        self.review_cap.currentIndexChanged.connect(self._auto_save)
+        self.accent.currentIndexChanged.connect(self._auto_save)
+        for tog in (self.cb_example, self.cb_phon, self.cb_anim,
+                    self.cb_sound, self.cb_auto, self.cb_browse, self.cb_update):
+            tog.toggled.connect(self._auto_save)
 
         self._update_bank_ui()
 
@@ -8101,7 +8107,8 @@ class SettingsPage(QWidget):
                 # 索引没变化时不会触发 currentIndexChanged，手动通知一次
                 self.wallpaper_changed.emit(name)
 
-    def _save(self):
+    def _persist(self):
+        """把当前所有控件值写进 settings（settings.set 会立即原子落盘）"""
         bank_key = self.bank_combo.currentData()
         self.settings.set("bank", bank_key)
         if bank_key == "gaokao":
@@ -8110,10 +8117,6 @@ class SettingsPage(QWidget):
             self.settings.set("book_filter", "all")
         self.settings.set("daily_new", int(self.daily.currentData()))
         self.settings.set("review_cap", int(self.review_cap.currentData()))
-        # “每日总量上限”已取消（一天的量就是 新词 + 复习上限，再卡一道只会把新词偷偷扣掉），清掉旧键
-        if "daily_total" in self.settings.data:
-            self.settings.data.pop("daily_total", None)
-            self.settings.save()
         self.settings.set("accent", self.accent.currentData())
         self.settings.set("theme", self.theme.currentData())
         self.settings.set("show_example", self.cb_example.isChecked())
@@ -8123,29 +8126,29 @@ class SettingsPage(QWidget):
         self.settings.set("auto_submit", self.cb_auto.isChecked())
         self.settings.set("browse_first", self.cb_browse.isChecked())
         self.settings.set("auto_update", self.cb_update.isChecked())
-        self.settings.set("wallpaper_source", self.wall_combo.currentData())
-        self._flash_save_success()
+
+    def _flash_autosaved(self):
+        now = time.time()
+        if now - getattr(self, "_autosave_at", 0.0) < 0.9:
+            return
+        self._autosave_at = now
+        show_toast(self, "已保存", 1100)
+
+    def _auto_save(self, *args):
+        """单个选项改动后即时保存（不跳回主页、不重载词库）"""
+        self._persist()
+        self._flash_autosaved()
+
+    def _on_bank_changed(self, *args):
+        """切换词库 / 教材分册：保存并通知主窗口重载词库"""
+        self._persist()
+        self._flash_autosaved()
+        self.bank_changed.emit()
+
+    def _save(self):
+        self._persist()
+        self._flash_autosaved()
         self.saved.emit()
-
-    def _flash_save_success(self):
-        b = self.save_btn
-        if getattr(self, "_save_timer", None):
-            self._save_timer.stop()
-        b.setText("✓ 已保存")
-        b.setProperty("success", "true")
-        b.style().unpolish(b)
-        b.style().polish(b)
-        self._save_timer = QTimer(self)
-        self._save_timer.setSingleShot(True)
-        self._save_timer.timeout.connect(self._restore_save_btn)
-        self._save_timer.start(1500)
-
-    def _restore_save_btn(self):
-        b = self.save_btn
-        b.setText("保存设置")
-        b.setProperty("success", "false")
-        b.style().unpolish(b)
-        b.style().polish(b)
 
     def _open_log_dir(self):
         d = ws_log.logs_dir()
@@ -8267,6 +8270,7 @@ class MainWindow(QMainWindow):
         self.done.go_home.connect(self._go_home)
         self.done.save_card.connect(self._save_checkin_card)
         self.settings_page.saved.connect(self._on_settings_saved)
+        self.settings_page.bank_changed.connect(self._reload_bank)
         self.settings_page.back_clicked.connect(self._go_home)
         self.settings_page.theme_changed.connect(self._on_theme_changed)
         self.settings_page.wallpaper_changed.connect(self._on_wallpaper_changed)
@@ -8778,9 +8782,12 @@ class MainWindow(QMainWindow):
         scroll_pos = old._scroll.verticalScrollBar().value()
         page = SettingsPage(self.settings, self.progress)
         page.saved.connect(self._on_settings_saved)
+        page.bank_changed.connect(self._reload_bank)
         page.back_clicked.connect(self._go_home)
         page.theme_changed.connect(self._on_theme_changed)
         page.wallpaper_changed.connect(self._on_wallpaper_changed)
+        page.check_update_requested.connect(self._manual_check_update)
+        page.uninstall_requested.connect(self._on_uninstall_requested)
         idx = self.stack.indexOf(old)
         self.stack.insertWidget(idx, page)
         self.settings_page = page
@@ -9042,7 +9049,8 @@ class MainWindow(QMainWindow):
         lbl.setStyleSheet("font-size:14px; color:#8a93a6;")
         return lbl
 
-    def _on_settings_saved(self):
+    def _reload_bank(self):
+        """按当前设置重载词库（切换词库 / 教材分册时调用，不跳转页面）"""
         key = self.settings.get("bank") or "kaoyan"
         if key not in BANK_FILES:
             key = "kaoyan"
@@ -9056,6 +9064,9 @@ class MainWindow(QMainWindow):
             self.lookup_page.set_bank(self.bank)
         self.browse_page.set_bank(self.bank)
         self.sweep_page.set_bank(self.bank)
+
+    def _on_settings_saved(self):
+        self._reload_bank()
         self.apply_theme()
         self._apply_wallpaper()
         self._go_home()
