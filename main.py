@@ -49,6 +49,7 @@ from core import (
 
 APP_NAME = "WordSpell"
 WINDOW_W, WINDOW_H = 1400, 900
+TITLEBAR_H = 40
 UI_FONT_FAMILY = "Microsoft YaHei UI"
 
 import ws_log
@@ -1605,6 +1606,301 @@ def apply_window_chrome(hwnd, dark: bool):
 
 
 # ============================================================
+# 无边框主窗口：Win32 消息 + 自绘标题栏
+# ============================================================
+_IS_WIN = (os.name == "nt")
+_WM_NCCALCSIZE = 0x0083
+_WM_NCHITTEST = 0x0084
+_WM_GETMINMAXINFO = 0x0024
+_WM_NCLBUTTONDOWN = 0x00A1
+_HTCAPTION = 2
+_HTCLIENT = 1
+
+if _IS_WIN:
+    from ctypes import wintypes as _wt
+
+    class _NCCALCSIZE_PARAMS(ctypes.Structure):
+        _fields_ = [("rgrc", _wt.RECT * 3), ("lppos", ctypes.c_void_p)]
+
+    class _MINMAXINFO(ctypes.Structure):
+        _fields_ = [("ptReserved", _wt.POINT), ("ptMaxSize", _wt.POINT),
+                    ("ptMaxPosition", _wt.POINT), ("ptMinTrackSize", _wt.POINT),
+                    ("ptMaxTrackSize", _wt.POINT)]
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", _wt.DWORD), ("rcMonitor", _wt.RECT),
+                    ("rcWork", _wt.RECT), ("dwFlags", _wt.DWORD)]
+
+
+def _init_user32():
+    if not _IS_WIN:
+        return None
+    try:
+        u = ctypes.windll.user32
+        u.MonitorFromWindow.argtypes = [_wt.HWND, _wt.DWORD]
+        u.MonitorFromWindow.restype = ctypes.c_void_p
+        u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u.GetMonitorInfoW.restype = _wt.BOOL
+        u.GetWindowRect.argtypes = [_wt.HWND, ctypes.c_void_p]
+        u.GetWindowRect.restype = _wt.BOOL
+        u.IsZoomed.argtypes = [_wt.HWND]
+        u.IsZoomed.restype = _wt.BOOL
+        u.ReleaseCapture.argtypes = []
+        u.ReleaseCapture.restype = _wt.BOOL
+        u.SendMessageW.argtypes = [_wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM]
+        u.SendMessageW.restype = _wt.LPARAM
+        u.SetWindowPos.argtypes = [_wt.HWND, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        u.SetWindowPos.restype = _wt.BOOL
+        return u
+    except Exception:
+        return None
+
+
+_USER32 = _init_user32()
+
+
+def _win32_dpi(hwnd):
+    """窗口当前 DPI（96 = 100%）；取不到时退回 96。"""
+    try:
+        dpi = int(_USER32.GetDpiForWindow(int(hwnd)))
+        if dpi >= 48:
+            return dpi
+    except Exception:
+        pass
+    return 96
+
+
+def _monitor_info(hwnd):
+    if _USER32 is None:
+        return None
+    try:
+        mon = _USER32.MonitorFromWindow(int(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if _USER32.GetMonitorInfoW(mon, ctypes.byref(info)):
+            return info
+    except Exception:
+        pass
+    return None
+
+
+class TitleBar(QWidget):
+    """无边框主窗口的自绘标题栏：左侧图标 + 应用名，右侧最小化 / 最大化 / 关闭。
+
+    原生标题栏在 MainWindow.nativeEvent 的 WM_NCCALCSIZE 里去掉，这里只是浮在
+    页面最上沿的透明条，壁纸能从下面直接透上来。拖动、贴边分屏、双击还原都交给
+    系统原生拖动循环（WM_NCLBUTTONDOWN + HTCAPTION），三个按钮自己处理。
+    """
+    BTN_W = 46
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self._dark = True
+        self._hover = -1
+        self._press = -1
+        self._last_t = 0.0
+        self._last_p = QPoint()
+        self._toggle_t = 0.0
+        self._icon_pm = None
+        self._icon_key = None
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setFixedHeight(TITLEBAR_H)
+
+    def set_dark(self, dark):
+        dark = bool(dark)
+        if dark != self._dark:
+            self._dark = dark
+            self.update()
+
+    def _is_max(self):
+        try:
+            if _USER32 is not None:
+                return bool(_USER32.IsZoomed(int(self.win.winId())))
+        except Exception:
+            pass
+        return self.win.isMaximized()
+
+    def _toggle_max(self):
+        now = time.monotonic()
+        if now - self._toggle_t < 0.25:
+            return
+        self._toggle_t = now
+        if self._is_max():
+            self.win.showNormal()
+        else:
+            self.win.showMaximized()
+        self.update()
+
+    def _btn_rect(self, i):
+        return QRect(self.width() - self.BTN_W * (3 - i), 0, self.BTN_W, TITLEBAR_H)
+
+    def _hit(self, pos):
+        if pos.y() < 0 or pos.y() >= TITLEBAR_H:
+            return -1
+        for i in range(3):
+            if self._btn_rect(i).contains(pos):
+                return i
+        return -1
+
+    def _icon(self):
+        try:
+            dpr = round(float(self.devicePixelRatioF() or 1.0), 2)
+            key = (dpr, 22)
+            if self._icon_key == key:
+                return self._icon_pm
+            src = QPixmap(os.path.join(core.resource_dir(), "assets", "icon.png"))
+            if src.isNull():
+                self._icon_pm = None
+            else:
+                side = int(round(22 * dpr))
+                pm = src.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                pm.setDevicePixelRatio(dpr)
+                self._icon_pm = pm
+            self._icon_key = key
+        except Exception:
+            self._icon_pm = None
+        return self._icon_pm
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        w, h = self.width(), self.height()
+        active = self.win.isActiveWindow()
+        fg = QColor("#eef1f8") if self._dark else QColor("#0e1626")
+        fg.setAlpha(238 if active else 150)
+        glyph = QColor(fg)
+        glyph.setAlpha(232 if active else 140)
+
+        # 左侧：图标 + 应用名
+        ic = self._icon()
+        iz = 22
+        ix, iy = 15, (h - iz) // 2
+        if ic is not None and not ic.isNull():
+            p.drawPixmap(QRectF(ix, iy, iz, iz), ic, QRectF(ic.rect()))
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#4f7cff"))
+            p.drawRoundedRect(QRectF(ix, iy, iz, iz), 5, 5)
+            p.setPen(QColor("#ffffff"))
+            p.setFont(ui_font(13, QFont.Bold))
+            p.drawText(QRectF(ix, iy, iz, iz), Qt.AlignCenter, "W")
+        p.setPen(fg)
+        p.setFont(ui_font(14, QFont.DemiBold))
+        p.drawText(QRectF(ix + iz + 8, 0, max(10, w - 190), h),
+                   Qt.AlignVCenter | Qt.AlignLeft, APP_NAME)
+
+        # 右侧：最小化 / 最大化(还原) / 关闭
+        for i in range(3):
+            r = self._btn_rect(i)
+            hot = (self._hover == i or self._press == i)
+            if hot:
+                if i == 2:
+                    bg = QColor("#c50f1f") if self._press == i else QColor("#e81123")
+                else:
+                    a = 34 if self._press == i else 24
+                    bg = QColor(255, 255, 255, a) if self._dark else QColor(13, 25, 46, a)
+                p.setPen(Qt.NoPen)
+                p.setBrush(bg)
+                p.drawRoundedRect(QRectF(r.x() + 2, 3, r.width() - 4, h - 6), 6, 6)
+            pen = QPen(QColor("#ffffff") if (i == 2 and hot) else glyph)
+            pen.setWidthF(1.15)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            cx = r.x() + r.width() / 2.0
+            cy = h / 2.0
+            if i == 0:
+                p.drawLine(QPointF(cx - 5, cy), QPointF(cx + 5, cy))
+            elif i == 1:
+                if self._is_max():
+                    # 双叠方框（还原）：后面那个只画上边和右边，不压住前面的框
+                    p.drawRect(QRectF(cx - 5.5, cy - 2.5, 7.5, 7.5))
+                    p.drawLine(QPointF(cx - 2.5, cy - 2.5), QPointF(cx - 2.5, cy - 5.5))
+                    p.drawLine(QPointF(cx - 2.5, cy - 5.5), QPointF(cx + 5.5, cy - 5.5))
+                    p.drawLine(QPointF(cx + 5.5, cy - 5.5), QPointF(cx + 5.5, cy + 2.5))
+                    p.drawLine(QPointF(cx + 5.5, cy + 2.5), QPointF(cx + 2.5, cy + 2.5))
+                else:
+                    p.drawRect(QRectF(cx - 4.5, cy - 4.5, 9, 9))
+            else:
+                p.drawLine(QPointF(cx - 4.5, cy - 4.5), QPointF(cx + 4.5, cy + 4.5))
+                p.drawLine(QPointF(cx - 4.5, cy + 4.5), QPointF(cx + 4.5, cy - 4.5))
+        p.end()
+
+    def mouseMoveEvent(self, e):
+        h = self._hit(e.position().toPoint())
+        if h != self._hover:
+            self._hover = h
+            self.update()
+        e.accept()
+
+    def leaveEvent(self, e):
+        self._hover = -1
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        pos = e.position().toPoint()
+        if e.button() != Qt.LeftButton:
+            super().mousePressEvent(e)
+            return
+        i = self._hit(pos)
+        if i >= 0:
+            self._press = i
+            self._hover = i
+            self.update()
+            e.accept()
+            return
+        # 双击最大化/还原：第一次按下就进入系统拖动模态循环，Qt 收不到真正的
+        # MouseButtonDblClick，所以这里自己比较两次按下的间隔和位置。
+        now = time.monotonic()
+        if now - self._last_t < 0.45 and (pos - self._last_p).manhattanLength() <= 6:
+            self._last_t = 0.0
+            self._toggle_max()
+            e.accept()
+            return
+        self._last_t = now
+        self._last_p = QPoint(pos)
+        if _USER32 is not None:
+            hwnd = int(self.win.winId())
+            _USER32.ReleaseCapture()
+            _USER32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, _HTCAPTION, 0)
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and self._hit(e.position().toPoint()) < 0:
+            self._last_t = 0.0
+            self._toggle_max()
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            pos = e.position().toPoint()
+            i = self._press
+            self._press = -1
+            if i >= 0 and self._hit(pos) == i:
+                self._hover = i
+                self.update()
+                if i == 0:
+                    self.win.showMinimized()
+                elif i == 1:
+                    self._toggle_max()
+                else:
+                    self.win.close()
+                e.accept()
+                return
+            self.update()
+        super().mouseReleaseEvent(e)
+
+
+# ============================================================
 # 现代自定义对话框（替代原生 QMessageBox）
 # ============================================================
 class ModernDialog(QDialog):
@@ -3148,12 +3444,12 @@ class HomePage(QWidget):
             self._ui_scale = s
             self._apply_scale(s)
         s = getattr(self, "_ui_scale", 1.0)
-        self.top_container.setGeometry(0, 0, w, int(70 * s))
+        self.top_container.setGeometry(0, 0, w, int(70 * s) + TITLEBAR_H)
         # 内容区限宽并居中，避免全屏时元素被拉散到屏幕两端
         cw = min(w, int(1600 * s))
         self.mid_container.setGeometry((w - cw) // 2, 0, cw, h)
-        # 设置按钮固定在左上角（和时间视觉中心对齐）
-        self.gear_btn.move(int(20 * s), int(24 * s))
+        # 设置按钮固定在左上角（时间视觉中心对齐），让开自绘标题栏
+        self.gear_btn.move(int(20 * s), int(24 * s) + TITLEBAR_H)
         self.gear_btn.raise_()
         QTimer.singleShot(0, self._refresh_backdrop)
 
@@ -3259,7 +3555,7 @@ class HomePage(QWidget):
         self._refresh_entry_icons("#9fb7ff" if self._dark else "#4f7cff", f(18))
         self._mid.setContentsMargins(f(30), f(26), f(30), f(22))
         # 左让出齿轮按钮的位置，避免和时钟贴在一起
-        self._top.setContentsMargins(f(96), f(16), f(30), 0)
+        self._top.setContentsMargins(f(96), f(16) + TITLEBAR_H, f(30), 0)
         QTimer.singleShot(0, self._refresh_backdrop)
 
     def _refresh_entry_icons(self, color: str, size: int):
@@ -3481,10 +3777,10 @@ class BrowsePage(QWidget):
         root.setSpacing(0)
 
         header = QWidget()
-        header.setFixedHeight(64)
+        header.setFixedHeight(64 + TITLEBAR_H)
         header.setStyleSheet("background:transparent;")
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(24, 16, 24, 0)
+        hl.setContentsMargins(24, 16 + TITLEBAR_H, 24, 0)
         self.header = header
         self._header_lay = hl
         self.back_btn = QPushButton("← 返回")
@@ -3657,8 +3953,8 @@ class BrowsePage(QWidget):
             f"BrowsePage {{ background:{'#151726' if dark else '#f3f6fc'}; }}")
         main_c = "#ffffff" if dark else "#222233"
         sub_c = "#9aa0b8" if dark else "#39414f"
-        self.header.setFixedHeight(f(64))
-        self._header_lay.setContentsMargins(f(24), f(16), f(24), 0)
+        self.header.setFixedHeight(f(64) + TITLEBAR_H)
+        self._header_lay.setContentsMargins(f(24), f(16) + TITLEBAR_H, f(24), 0)
         self.title.setStyleSheet(
             f"font-size:{f(24)}px; font-weight:700; color:{main_c}; background:transparent;")
         self.sub_lbl.setStyleSheet(
@@ -4113,10 +4409,10 @@ class SweepSpellPage(QWidget):
         root.setSpacing(0)
 
         header = QWidget()
-        header.setFixedHeight(64)
+        header.setFixedHeight(64 + TITLEBAR_H)
         header.setStyleSheet("background:transparent;")
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(24, 16, 24, 0)
+        hl.setContentsMargins(24, 16 + TITLEBAR_H, 24, 0)
 
         self.back_btn = QPushButton("← 退出")
         self.back_btn.setFixedSize(92, 36)
@@ -4951,10 +5247,10 @@ class ConfusePage(QWidget):
         root.setSpacing(0)
 
         header = QWidget()
-        header.setFixedHeight(64)
+        header.setFixedHeight(64 + TITLEBAR_H)
         header.setStyleSheet("background:transparent;")
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(24, 16, 24, 0)
+        hl.setContentsMargins(24, 16 + TITLEBAR_H, 24, 0)
 
         self.back_btn = QPushButton("← 退出")
         self.back_btn.setFixedSize(92, 36)
@@ -5469,7 +5765,7 @@ class SessionPage(QWidget):
     # ---------- UI ----------
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 8)
+        root.setContentsMargins(20, 16 + TITLEBAR_H, 20, 8)
         root.setSpacing(10)
 
         # 顶部：返回键（固定左上角）+ 进度
@@ -6935,7 +7231,7 @@ class WrongWordsPage(QWidget):
         self._lum = 128.0
         self.back_btn = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(40, 30, 40, 30)
+        lay.setContentsMargins(40, 30 + TITLEBAR_H, 40, 30)
         lay.setSpacing(15)
 
         head = QHBoxLayout()
@@ -7126,10 +7422,10 @@ class LookupPage(QWidget):
 
         # 顶部固定条：返回键钉在页面左上角，不随内容滚动
         header = QWidget()
-        header.setFixedHeight(58)
+        header.setFixedHeight(58 + TITLEBAR_H)
         header.setStyleSheet("background:transparent;")
         hlay = QHBoxLayout(header)
-        hlay.setContentsMargins(20, 14, 20, 0)
+        hlay.setContentsMargins(20, 14 + TITLEBAR_H, 20, 0)
         self.back_btn = QPushButton("← 返回")
         self.back_btn.setFixedSize(96, 38)
         self.back_btn.setCursor(Qt.PointingHandCursor)
@@ -7620,10 +7916,10 @@ class SettingsPage(QWidget):
 
         # 顶部固定条：返回键钉在页面左上角，不随内容滚动
         topbar = QWidget()
-        topbar.setFixedHeight(58)
+        topbar.setFixedHeight(58 + TITLEBAR_H)
         topbar.setStyleSheet("background:transparent;")
         tlay = QHBoxLayout(topbar)
-        tlay.setContentsMargins(20, 14, 20, 0)
+        tlay.setContentsMargins(20, 14 + TITLEBAR_H, 20, 0)
         self.back_btn = QPushButton("← 返回")
         self.back_btn.setFixedSize(96, 38)
         self.back_btn.setCursor(Qt.PointingHandCursor)
@@ -8235,6 +8531,11 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
 
+        # 自绘标题栏（原生标题栏在 nativeEvent 里去掉了，见 WM_NCCALCSIZE）
+        self.tb = TitleBar(self)
+        self.tb.raise_()
+        self._first_show_done = False
+
         self.home = HomePage()
         self.session = SessionPage(self.settings, self.bank, self.progress)
         self.done = DonePage()
@@ -8722,26 +9023,141 @@ class MainWindow(QMainWindow):
             self.stack.setAutoFillBackground(True)
         except Exception as _e:
             log.debug("忽略异常 L8228 <%s>: %s", "self.stack.setAutoFillBackground(True)", _e)
-        # 原生标题栏跟主题一致，白天不会顶一条黑边
-        self._chrome_dark = dark
-        apply_window_chrome(self.winId(), dark)
-        # 改完 DWM 属性后补两帧重绘：Win11 有概率把客户区刷成黑，等它一下再画
+        # 自绘标题栏跟着换色（浅色墨字、深色白字）
+        self.tb.set_dark(dark)
+        self.tb.update()
+        # 改完主题后补两帧重绘：Win11 有概率把客户区刷成黑，等它一下再画
         for ms in (80, 260):
             QTimer.singleShot(ms, self.update)
 
+    def _fix_initial_size(self):
+        """原生标题栏隐藏后 Qt 仍按“带边框窗口”换算尺寸，
+        首次显示后按逻辑 1400×900 精确校正一次并居中，避免实际比设计大一圈。"""
+        if _USER32 is None:
+            return
+        if self.isMaximized() or self.isFullScreen():
+            return
+        try:
+            hwnd = int(self.winId())
+            scale = _win32_dpi(hwnd) / 96.0
+            w = int(round(WINDOW_W * scale))
+            h = int(round(WINDOW_H * scale))
+            mon = _monitor_info(hwnd)
+            if mon is not None:
+                wk = mon.rcWork
+                ww = wk.right - wk.left
+                wh = wk.bottom - wk.top
+                x = wk.left + max(0, (ww - w) // 2)
+                y = wk.top + max(0, (wh - h) // 2)
+                _USER32.SetWindowPos(hwnd, None, x, y, w, h, 0x0004 | 0x0010)
+            self.tb.setGeometry(0, 0, int(round(w / scale)), TITLEBAR_H)
+            self.tb.raise_()
+        except Exception as _e:
+            log.debug("首次窗口尺寸校正失败：%s", _e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        try:
+            self.tb.setGeometry(0, 0, self.width(), TITLEBAR_H)
+            self.tb.raise_()
+        except Exception:
+            pass
+
+    def nativeEvent(self, eventType, message):
+        """去掉原生标题栏，同时把拖动 / 缩放 / 最大化的窗口消息接管回来。
+
+        不设 FramelessWindowHint，保留系统的 WS_OVERLAPPEDWINDOW：
+        这样系统阴影、Win11 圆角、任务栏最小化动画、贴边分屏都还在，
+        只是客户区铺满整个窗口，原生标题栏不再画出来。
+        """
+        if _USER32 is not None and eventType == b"windows_generic_MSG":
+            try:
+                msg = _wt.MSG.from_address(int(message))
+                hwnd = int(msg.hWnd)
+                if msg.message == _WM_NCCALCSIZE:
+                    if msg.wParam:
+                        params = ctypes.cast(msg.lParam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+                        mon = _monitor_info(hwnd)
+                        if mon is not None:
+                            wk = mon.rcWork
+                            rr = params.rgrc[0]
+                            # 最大化时系统给的外框比工作区大一圈（不可见的缩放边框），
+                            # 客户区直接铺满工作区；还原/拖动中给的是普通外框，原样保留。
+                            # 不能看 isMaximized()：从最大化往下拖的还原过程中它可能还没变。
+                            if (rr.left <= wk.left and rr.top <= wk.top
+                                    and rr.right >= wk.right and rr.bottom >= wk.bottom):
+                                params.rgrc[0] = wk
+                    return True, 0
+                if msg.message == _WM_NCHITTEST:
+                    if self.isFullScreen() or _USER32.IsZoomed(hwnd):
+                        return True, _HTCLIENT
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    rc = _wt.RECT()
+                    _USER32.GetWindowRect(hwnd, ctypes.byref(rc))
+                    px, py = x - rc.left, y - rc.top
+                    ww, hh = rc.right - rc.left, rc.bottom - rc.top
+                    b = max(6, int(round(8 * _win32_dpi(hwnd) / 96.0)))
+                    left = px < b
+                    right = px >= ww - b
+                    top = py < b
+                    bottom = py >= hh - b
+                    if left and top:
+                        return True, 13   # HTTOPLEFT
+                    if right and top:
+                        return True, 14   # HTTOPRIGHT
+                    if left and bottom:
+                        return True, 16   # HTBOTTOMLEFT
+                    if right and bottom:
+                        return True, 17   # HTBOTTOMRIGHT
+                    if left:
+                        return True, 10   # HTLEFT
+                    if right:
+                        return True, 11   # HTRIGHT
+                    if top:
+                        return True, 12   # HTTOP
+                    if bottom:
+                        return True, 15   # HTBOTTOM
+                    return True, _HTCLIENT
+                if msg.message == _WM_GETMINMAXINFO:
+                    mi = ctypes.cast(msg.lParam, ctypes.POINTER(_MINMAXINFO)).contents
+                    mon = _monitor_info(hwnd)
+                    if mon is not None:
+                        wk, mn = mon.rcWork, mon.rcMonitor
+                        mi.ptMaxPosition.x = wk.left - mn.left
+                        mi.ptMaxPosition.y = wk.top - mn.top
+                        mi.ptMaxSize.x = wk.right - wk.left
+                        mi.ptMaxSize.y = wk.bottom - wk.top
+                    mi.ptMaxTrackSize.x = 20000
+                    mi.ptMaxTrackSize.y = 20000
+                    scale = _win32_dpi(hwnd) / 96.0
+                    mi.ptMinTrackSize.x = max(1, int(round(self.minimumWidth() * scale)))
+                    mi.ptMinTrackSize.y = max(1, int(round(self.minimumHeight() * scale)))
+                    return True, 0
+            except Exception as _e:
+                log.debug("nativeEvent 处理失败：%s", _e)
+        return super().nativeEvent(eventType, message)
+
     def showEvent(self, e):
         super().showEvent(e)
-        # 标题栏属性只在主题真的变了时才下发：Win11 上反复 DwmSetWindowAttribute
-        # 会让 DWM 把客户区画成黑块（切窗口回来尤其容易触发）
-        if getattr(self, "_chrome_dark", None) != getattr(self, "_dark", False):
-            self._chrome_dark = getattr(self, "_dark", False)
-            apply_window_chrome(self.winId(), self._chrome_dark)
+        if not self._first_show_done:
+            self._first_show_done = True
+            # 必须等 show() 里的 Qt 自身布局/尺寸下发跑完，再校正，否则会被 Qt 覆盖回去
+            QTimer.singleShot(0, self._fix_initial_size)
+            QTimer.singleShot(90, self._fix_initial_size)
+        self.tb.setGeometry(0, 0, self.width(), TITLEBAR_H)
+        self.tb.raise_()
+        self.tb.update()
         # 从最小化/被遮挡里回来时，强制整窗重画一次，避免留下黑块
         QTimer.singleShot(0, self._repaint_all)
 
     def changeEvent(self, e):
         super().changeEvent(e)
         if e.type() in (QEvent.ActivationChange, QEvent.WindowStateChange):
+            try:
+                self.tb.update()
+            except Exception:
+                pass
             if self.isVisible():
                 QTimer.singleShot(0, self._repaint_all)
 
