@@ -8200,14 +8200,6 @@ class SettingsPage(QWidget):
         urow.addWidget(self.uninstall_btn)
         urow.addStretch()
         b4.addLayout(urow)
-
-        self.save_hint = QLabel("✓ 设置改动会自动保存，无需手动确认")
-        self.save_hint.setStyleSheet(
-            f"font-size:13px; color:{self._c['sub']}; background:transparent;")
-        shrow = QHBoxLayout()
-        shrow.addWidget(self.save_hint)
-        shrow.addStretch()
-        b4.addLayout(shrow)
         cv.addWidget(self._wrappers[-1])
 
         # 自动保存：改动即时落盘并生效，不再需要点“保存设置”
